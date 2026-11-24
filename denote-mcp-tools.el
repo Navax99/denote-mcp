@@ -49,6 +49,8 @@
   'denote-mcp-error)
 (define-error 'denote-mcp-write-disabled
   "denote-mcp: write operations are disabled" 'denote-mcp-error)
+(define-error 'denote-mcp-conflict
+  "denote-mcp: note changed; read it again before editing" 'denote-mcp-error)
 
 (defun denote-mcp-tools--error (type fmt &rest args)
   "Signal an error of TYPE with formatted FMT and ARGS."
@@ -89,7 +91,7 @@ strings."
   "Coerce VALUE to a strict boolean."
   (cond
    ((null value) nil)
-   ((eq value :false) nil)
+   ((memq value '(:false :json-false)) nil)
    ((eq value :true) t)
    ((eq value t) t)
    ((stringp value)
@@ -331,7 +333,166 @@ matched lines only)."
          (body (with-temp-buffer
                  (insert-file-contents file)
                  (buffer-string))))
-    (append meta `((body . ,body)))))
+    (append meta `((body . ,body)
+                   (version . ,(secure-hash 'sha256 body))))))
+
+;;;; Safe editing
+
+(defun denote-mcp-tools--file-bytes (file)
+  "Read FILE literally for disk freshness checks."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (buffer-string)))
+
+(defun denote-mcp-tools--body-start (content type)
+  "Return the first editable position of CONTENT for TYPE.
+Positions are zero-based string offsets.  Fail closed for unrecognized headers."
+  (with-temp-buffer
+    (insert content)
+    (goto-char (point-min))
+    (let ((case-fold-search t)
+          (identifier-regexp (plist-get (alist-get type denote-file-types)
+                                        :identifier-key-regexp))
+          end)
+      (pcase type
+        ((or 'markdown-yaml 'markdown-toml)
+         (let ((delimiter (if (eq type 'markdown-yaml) "---" "+++")))
+           (when (looking-at (concat (regexp-quote delimiter) "[ \t]*$"))
+             (forward-line 1)
+             (when (re-search-forward (concat "^" (regexp-quote delimiter) "[ \t]*$") nil t)
+               (forward-line 1)
+               (setq end (point))))))
+        ('org
+         (while (looking-at "#\\+[[:alnum:]_]+:[^\n]*\n")
+           (forward-line 1))
+         (when (looking-at "[ \t]*\n")
+           (setq end (point))))
+        ('text
+         (while (looking-at "[[:alnum:]_]+:[^\n]*\n")
+           (forward-line 1))
+         (when (looking-at "-\\{3,\\}[ \t]*\n")
+           (forward-line 1)
+           (setq end (point)))))
+      (unless (and end identifier-regexp
+                   (save-excursion
+                     (goto-char (point-min))
+                     (re-search-forward identifier-regexp end t)))
+        (denote-mcp-tools--error 'denote-mcp-bad-input
+                                 "Cannot safely delimit %s front matter" type))
+      (goto-char end)
+      (when (looking-at "[ \t]*\n")
+        (forward-line 1)
+        (setq end (point)))
+      (1- end))))
+
+(defun denote-mcp-tools--edit-diff (before after)
+  "Return a unified diff from BEFORE to AFTER without visiting notes."
+  (unless (executable-find "diff")
+    (denote-mcp-tools--error 'denote-mcp-error "The diff executable is required"))
+  (let ((old (make-temp-file "denote-mcp-before-"))
+        (new (make-temp-file "denote-mcp-after-")))
+    (unwind-protect
+        (let ((coding-system-for-write 'utf-8-unix)
+              (coding-system-for-read 'utf-8-unix))
+          (with-temp-file old (insert before))
+          (with-temp-file new (insert after))
+          (with-temp-buffer
+            (let ((status (call-process "diff" nil t nil "-u"
+                                        "--label" "before" "--label" "after"
+                                        "--" old new)))
+              (unless (memq status '(0 1))
+                (denote-mcp-tools--error 'denote-mcp-error
+                                         "Unable to generate edit diff: %s" status))
+              (buffer-string))))
+      (delete-file old)
+      (delete-file new))))
+
+(defun denote-mcp-tools--check-edit-buffer (buffer content)
+  "Reject BUFFER if it has unsaved or stale contents relative to CONTENT."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when (or (buffer-modified-p)
+                (not (verify-visited-file-modtime buffer))
+                (not (equal content
+                            (save-restriction
+                              (widen)
+                              (buffer-substring-no-properties (point-min) (point-max))))))
+        (denote-mcp-tools--error 'denote-mcp-conflict
+                                 "Visiting buffer has unsaved or stale content")))))
+
+(cl-defun denote-mcp-tools-edit-note
+    (&key id old-text new-text expected-version dry-run)
+  "Replace one literal OLD-TEXT with NEW-TEXT in ID's body.
+Require EXPECTED-VERSION from get-note.  DRY-RUN returns a diff without edits."
+  (denote-mcp-tools--ensure-write-allowed)
+  (unless (and (stringp old-text) (not (string-empty-p old-text))
+               (stringp new-text)
+               (stringp expected-version) (not (string-empty-p expected-version)))
+    (denote-mcp-tools--error 'denote-mcp-bad-input
+                             "old_text and expected_version must be nonempty strings; new_text must be a string"))
+  (let* ((file (denote-mcp-tools--file-by-id id))
+         (bytes (denote-mcp-tools--file-bytes file))
+         (note (denote-mcp-tools-get-note id))
+         (before (alist-get 'body note))
+         (version (alist-get 'version note))
+         (type (denote-filetype-heuristics file))
+         (buffer (find-buffer-visiting file))
+         (case-fold-search nil)
+         (start (denote-mcp-tools--body-start before type))
+         (match (string-match (regexp-quote old-text) before start)))
+    (unless (equal version expected-version)
+      (denote-mcp-tools--error 'denote-mcp-conflict "Version mismatch; read the note again"))
+    (denote-mcp-tools--check-edit-buffer buffer before)
+    (unless (and match
+                 (not (string-match (regexp-quote old-text) before (1+ match))))
+      (denote-mcp-tools--error 'denote-mcp-bad-input
+                               "old_text must match exactly once in the note body"))
+    (let* ((after (concat (substring before 0 match) new-text
+                          (substring before (+ match (length old-text)))))
+           (diff (denote-mcp-tools--edit-diff before after))
+           (apply-edit (and (not (denote-mcp-tools--coerce-bool dry-run))
+                            (not (equal before after)))))
+      (unless (equal bytes (denote-mcp-tools--file-bytes file))
+        (denote-mcp-tools--error 'denote-mcp-conflict "File changed while preparing edit"))
+      (denote-mcp-tools--check-edit-buffer buffer before)
+      (when apply-edit
+        (unless buffer
+          (let ((enable-local-variables nil)
+                (enable-local-eval nil))
+            (setq buffer (delay-mode-hooks (find-file-noselect file)))))
+        (denote-mcp-tools--check-edit-buffer buffer before)
+        (with-current-buffer buffer
+          (when (or buffer-read-only (not (file-writable-p file)))
+            (denote-mcp-tools--error 'denote-mcp-error "Note is read-only"))
+          (unless (equal bytes (denote-mcp-tools--file-bytes file))
+            (denote-mcp-tools--error 'denote-mcp-conflict "File changed before applying edit"))
+          (let ((old-undo buffer-undo-list)
+                (before-save-hook nil)
+                (after-save-hook nil)
+                (write-file-functions nil)
+                (write-contents-functions nil))
+            (condition-case err
+                (save-restriction
+                  (widen)
+                  (save-excursion
+                    (undo-boundary)
+                    (atomic-change-group
+                      (goto-char (1+ match))
+                      (delete-region (point) (+ (point) (length old-text)))
+                      (insert new-text)
+                      (unless (equal bytes (denote-mcp-tools--file-bytes file))
+                        (denote-mcp-tools--error 'denote-mcp-conflict "File changed before saving"))
+                      (save-buffer))
+                    (undo-boundary)))
+              (error
+               (setq buffer-undo-list old-undo)
+               (set-buffer-modified-p nil)
+               (signal (car err) (cdr err)))))))
+      `((id . ,id)
+        (version . ,(if apply-edit (secure-hash 'sha256 after) version))
+        (diff . ,diff)
+        (applied . ,(if apply-edit t :json-false))))))
 
 (defun denote-mcp-tools-format-link (id &optional description)
   "Return a denote link string for ID with optional DESCRIPTION."
