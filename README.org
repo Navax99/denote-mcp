@@ -125,11 +125,51 @@ Tool names use =denote-= prefixes so they don't collide with =org-mcp=.
 | =denote-get-note=             | Read a note by id (front matter + body)                |
 | =denote-create-note=          | Create a new note via =denote=                         |
 | =denote-append-to-note=       | Append text to an existing note                        |
+| =denote-edit-note=           | Safely replace one exact body fragment, with preview   |
 | =denote-rename-note=          | Rename via =denote-rename-file= (preserves identifier) |
 | =denote-create-journal-entry= | Create or open a journal entry for a date              |
 | =denote-format-link=          | Build =[[denote:ID][Title]]= for a known id            |
 | =denote-list-keywords=        | All keywords across the corpus, with usage counts      |
 | =denote-find-backlinks=       | Notes that link TO a given id                          |
+
+** Editing notes safely
+
+=denote-edit-note= edits Org, Markdown YAML/TOML, and plain-text notes by
+identifier, without changing their front matter.  The system =diff= executable
+must be available on Emacs's =exec-path=.
+
+1. Call =denote-get-note= to read the current contents and =version=.
+   For compatibility, its =body= field contains the complete file, including
+   front matter; editing is restricted to the actual body.
+2. Call =denote-edit-note= with =id=, =old_text=, =new_text=,
+   =expected_version= (the version just read), and =dry_run="true"= to preview.
+3. Inspect the returned unified =diff=.  Submit the same edit with
+   =dry_run="false"= (or omit =dry_run=) to save it.
+
+=old_text= must be a nonempty literal string matching exactly once in the
+body.  =new_text= may be empty to delete it.  No regexes, fuzzy matching, or
+global replacements are used.  Identical replacements are no-ops.  The result
+contains =id=, =version=, =diff=, and boolean =applied=.  Preview preserves the
+current version; successful writes return the new version.
+
+Version hashes use SHA-256 of the decoded complete file contents.  Re-read the
+note after every successful edit.  A stale version, ambiguous match, malformed
+or unsupported front matter, read-only note, or visiting Emacs buffer with
+unsaved/stale content causes an error instead of an overwrite.  The metadata
+separator is also protected.  Customized headers that cannot be delimited
+safely are refused.
+
+Changes use the Emacs buffer and retain undo history and file coding.  Save
+hooks are not run for these targeted edits.  Local variables/eval and mode
+hooks are disabled when the editor must open a note buffer.  Normal Emacs
+file locking applies; freshness checks detect external modifications before
+saving, but do not provide a filesystem transaction against noncooperating
+writers.  Preview does not change disk contents, buffers, or undo history.
+The existing write-permission setting also applies to previews.
+
+With =mcp-server-lib= 0.4.0, =dry_run= is advertised as a string parameter:
+use ="true"= / ="false"= in validating clients.  Native JSON booleans are
+also understood when received.
 
 ** Resources
 

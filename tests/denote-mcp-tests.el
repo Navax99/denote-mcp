@@ -316,5 +316,7 @@
                          "[]")))
       (denote-mcp-disable))))
 
+(require 'denote-mcp-edit-tests)
+
 (provide 'denote-mcp-tests)
 ;;; denote-mcp-tests.el ends here

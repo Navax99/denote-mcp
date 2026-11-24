@@ -3,6 +3,9 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'denote-mcp)
+(require 'mcp-server-lib-commands)
+
+(defvar denote-mcp-edit-tests--executed nil)
 
 (defmacro denote-mcp-edit-tests--with-note (type body &rest forms)
   "Run FORMS with a temporary note of TYPE containing BODY."
@@ -202,5 +205,88 @@
     (let ((note (denote-mcp-tools-get-note id)))
       (should (equal "Protected title" (alist-get 'title note)))
       (should (string-suffix-p "Edited body\n" (alist-get 'body note))))))
+
+(ert-deftest denote-mcp-edit-tests-unopened-note-does-not-run-mode-hooks ()
+  (denote-mcp-edit-tests--with-note "org" "Unique."
+    (let ((buffer (get-file-buffer file)))
+      (when buffer (kill-buffer buffer)))
+    (let ((org-mode-hook (list (lambda () (setq denote-mcp-edit-tests--executed t))))
+          (denote-mcp-edit-tests--executed nil))
+      (denote-mcp-edit-tests--edit id "Unique." "Changed.")
+      (should-not denote-mcp-edit-tests--executed)
+      (should (string-match-p "Changed" (denote-mcp-edit-tests--contents file))))))
+
+(ert-deftest denote-mcp-edit-tests-unopened-preview-does-not-visit ()
+  (denote-mcp-edit-tests--with-note "org" "Unique."
+    (let ((buffer (get-file-buffer file)))
+      (when buffer (kill-buffer buffer)))
+    (denote-mcp-edit-tests--edit id "Unique." "Changed." :dry-run t)
+    (should-not (find-buffer-visiting file))))
+
+(defmacro denote-mcp-edit-tests--with-server (&rest forms)
+  "Run FORMS with this package's tools registered and transport started."
+  (declare (indent 0))
+  `(progn
+     (denote-mcp-enable)
+     (mcp-server-lib-start)
+     (unwind-protect (progn ,@forms)
+       (denote-mcp-disable)
+       (mcp-server-lib-stop))))
+
+(defun denote-mcp-edit-tests--call (name arguments)
+  "Call registered tool NAME with ARGUMENTS via JSON-RPC."
+  (mcp-server-lib-process-jsonrpc-parsed
+   (mcp-server-lib-create-tools-call-request name 1 arguments) "denote-mcp"))
+
+(defun denote-mcp-edit-tests--result (response)
+  "Decode JSON tool output in successful RESPONSE."
+  (should-not (alist-get 'error response))
+  (let ((result (alist-get 'result response)))
+    (should-not (eq t (alist-get 'isError result)))
+    (json-read-from-string (alist-get 'text (aref (alist-get 'content result) 0)))))
+
+(ert-deftest denote-mcp-edit-tests-protocol-discovery ()
+  (denote-mcp-edit-tests--with-server
+    (let* ((response (mcp-server-lib-process-jsonrpc-parsed
+                      (mcp-server-lib-create-tools-list-request) "denote-mcp"))
+           (tools (alist-get 'tools (alist-get 'result response)))
+           (tool (cl-find "denote-edit-note" tools :key (lambda (x) (alist-get 'name x))
+                          :test #'equal)))
+      (should tool)
+      (should (equal (sort (append (alist-get 'required (alist-get 'inputSchema tool)) nil) #'string<)
+                     '("expected_version" "id" "new_text" "old_text")))
+      (let ((response (denote-mcp-edit-tests--call "denote-edit-note" '(("id" . "20260101T000000")))))
+        (should (equal -32602 (alist-get 'code (alist-get 'error response))))))))
+
+(ert-deftest denote-mcp-edit-tests-protocol-preview-apply-conflict ()
+  (denote-mcp-edit-tests--with-note "markdown-yaml" "Unique."
+    (denote-mcp-edit-tests--with-server
+      (let* ((read (denote-mcp-edit-tests--result
+                    (denote-mcp-edit-tests--call "denote-get-note" `(("id" . ,id)))))
+             (version (alist-get 'version read))
+             (arguments `(("id" . ,id) ("old_text" . "Unique.")
+                          ("new_text" . "Changed.") ("expected_version" . ,version))))
+        (should (stringp version))
+        (dolist (preview '(t "true"))
+          (let ((result (denote-mcp-edit-tests--result
+                         (denote-mcp-edit-tests--call "denote-edit-note"
+                          (append arguments `(("dry_run" . ,preview)))))))
+            (should (eq :json-false (alist-get 'applied result)))
+            (should (equal version (alist-get 'version (denote-mcp-tools-get-note id))))))
+        (let ((result (denote-mcp-edit-tests--result
+                       (denote-mcp-edit-tests--call "denote-edit-note"
+                        (append arguments '(("dry_run" . :json-false)))))))
+          (should (eq t (alist-get 'applied result)))
+          (should-not (equal version (alist-get 'version result))))
+        (let ((retry (denote-mcp-edit-tests--call "denote-edit-note" arguments)))
+          (should (eq t (alist-get 'isError (alist-get 'result retry)))))
+        (let ((deleted (denote-mcp-edit-tests--result
+                        (denote-mcp-edit-tests--call
+                         "denote-edit-note"
+                         `(("id" . ,id) ("old_text" . "Changed.") ("new_text" . "")
+                           ("expected_version" . ,(alist-get 'version (denote-mcp-tools-get-note id)))
+                           ("dry_run" . "false"))))))
+          (should (eq t (alist-get 'applied deleted)))
+          (should-not (string-match-p "Changed" (denote-mcp-edit-tests--contents file))))))))
 
 (provide 'denote-mcp-edit-tests)

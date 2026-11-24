@@ -421,6 +421,21 @@ Positions are zero-based string offsets.  Fail closed for unrecognized headers."
         (denote-mcp-tools--error 'denote-mcp-conflict
                                  "Visiting buffer has unsaved or stale content")))))
 
+(defun denote-mcp-tools--open-edit-buffer (file)
+  "Visit FILE without running major modes, hooks, or file-local variables."
+  (let ((buffer (generate-new-buffer (file-name-nondirectory file))))
+    (condition-case err
+        (with-current-buffer buffer
+          (insert-file-contents file t)
+          (setq buffer-file-coding-system last-coding-system-used
+                buffer-file-truename (file-truename file)
+                default-directory (file-name-directory file))
+          (buffer-enable-undo)
+          buffer)
+      (error
+       (kill-buffer buffer)
+       (signal (car err) (cdr err))))))
+
 (cl-defun denote-mcp-tools-edit-note
     (&key id old-text new-text expected-version dry-run)
   "Replace one literal OLD-TEXT with NEW-TEXT in ID's body.
@@ -458,9 +473,7 @@ Require EXPECTED-VERSION from get-note.  DRY-RUN returns a diff without edits."
       (denote-mcp-tools--check-edit-buffer buffer before)
       (when apply-edit
         (unless buffer
-          (let ((enable-local-variables nil)
-                (enable-local-eval nil))
-            (setq buffer (delay-mode-hooks (find-file-noselect file)))))
+          (setq buffer (denote-mcp-tools--open-edit-buffer file)))
         (denote-mcp-tools--check-edit-buffer buffer before)
         (with-current-buffer buffer
           (when (or buffer-read-only (not (file-writable-p file)))

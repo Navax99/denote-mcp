@@ -63,9 +63,10 @@
     format-link
     list-keywords
     find-backlinks
-    create-note
-    append-to-note
-    rename-note
+     create-note
+     append-to-note
+     edit-note
+     rename-note
     create-journal-entry)
   "Subset of denote-mcp tools to register.
 Each element is a symbol naming one of the bundled tools."
@@ -287,7 +288,22 @@ MCP Parameters:
      :id id
      :title title
      :keywords keywords
-     :signature signature)))
+      :signature signature)))
+
+(defun denote-mcp--tool-edit-note (id old_text new_text expected_version &optional dry_run)
+  "Replace one exact body fragment in a Denote note.
+
+MCP Parameters:
+  id - Denote identifier
+  old_text - Nonempty literal text occurring exactly once in the body
+  new_text - Replacement text; an empty string deletes the fragment
+  expected_version - Version returned by the most recent denote-get-note
+  dry_run - \"true\" to preview a diff without changes (optional)
+      Defaults to \"false\"."
+  (denote-mcp--respond
+    (denote-mcp-tools-edit-note
+     :id id :old-text old_text :new-text new_text
+     :expected-version expected_version :dry-run dry_run)))
 
 (defun denote-mcp--tool-create-journal-entry (&optional date)
   "Create or open a denote-journal entry.
@@ -370,7 +386,7 @@ MCP Parameters:
      :id "denote-get-note"
      :handler denote-mcp--tool-get-note
      :read-only t
-     :description "Read a denote note by identifier.\n\nReturns JSON: {id, title, keywords[], signature?, file_type, file, link, body}.")
+     :description "Read a denote note by identifier.\n\nReturns JSON: {id, title, keywords[], signature?, file_type, file, link, body, version}. Body includes the complete file. Use version as expected_version when editing.")
     (format-link
      :id "denote-format-link"
      :handler denote-mcp--tool-format-link
@@ -393,7 +409,11 @@ MCP Parameters:
     (append-to-note
      :id "denote-append-to-note"
      :handler denote-mcp--tool-append-to-note
-     :description "Append text to the body of an existing denote note.\n\nReturns JSON: {id, file, bytes_added}.")
+      :description "Append text to the body of an existing denote note.\n\nReturns JSON: {id, file, bytes_added}.")
+    (edit-note
+     :id "denote-edit-note"
+     :handler denote-mcp--tool-edit-note
+     :description "Replace one exact fragment in a note body, preserving front matter. Read the note first to obtain its version. Refuses stale versions, ambiguous matches, and unsaved or stale Emacs buffers. Supports preview without writing. Returns JSON: {id, version, diff, applied}.")
     (rename-note
      :id "denote-rename-note"
      :handler denote-mcp--tool-rename-note
