@@ -223,6 +223,42 @@
     (denote-mcp-edit-tests--edit id "Unique." "Changed." :dry-run t)
     (should-not (find-buffer-visiting file))))
 
+(ert-deftest denote-mcp-edit-tests-no-implicit-final-newline ()
+  (denote-mcp-edit-tests--with-note "org" "Unique."
+    (let* ((before (denote-mcp-edit-tests--contents file))
+           (expected (concat (substring before 0 (- (length before) 8)) "Changed."))
+           (preview (denote-mcp-edit-tests--edit id "Unique.\n" "Changed." :dry-run t))
+           (result (denote-mcp-edit-tests--edit id "Unique.\n" "Changed.")))
+      (should (equal expected (denote-mcp-edit-tests--contents file)))
+      (should (equal (alist-get 'version result)
+                     (alist-get 'version (denote-mcp-tools-get-note id))))
+      (should (equal (alist-get 'diff preview) (alist-get 'diff result))))))
+
+(ert-deftest denote-mcp-edit-tests-no-legacy-save-hook ()
+  (denote-mcp-edit-tests--with-note "org" "Unique."
+    (let ((called nil)
+          (buffer (find-buffer-visiting file)))
+      (with-current-buffer buffer
+        (setq-local local-write-file-hooks (list (lambda () (setq called t) t))))
+      (let ((result (denote-mcp-edit-tests--edit id "Unique." "Changed.")))
+        (should (eq t (alist-get 'applied result)))
+        (should-not called)
+        (should (string-match-p "Changed" (denote-mcp-edit-tests--contents file)))
+        (should-not (buffer-modified-p buffer))))))
+
+(ert-deftest denote-mcp-edit-tests-post-write-error-keeps-committed-state ()
+  (denote-mcp-edit-tests--with-note "org" "Unique."
+    (let (result)
+      (cl-letf (((symbol-function 'vc-after-save)
+                 (lambda () (error "Post-write cleanup failed"))))
+        (setq result (denote-mcp-edit-tests--edit id "Unique." "Changed.")))
+      (should (eq t (alist-get 'applied result)))
+      (should (equal (alist-get 'version result)
+                     (alist-get 'version (denote-mcp-tools-get-note id))))
+      (with-current-buffer (find-buffer-visiting file)
+        (should (equal (buffer-string) (denote-mcp-edit-tests--contents file)))
+        (should-not (buffer-modified-p))))))
+
 (defmacro denote-mcp-edit-tests--with-server (&rest forms)
   "Run FORMS with this package's tools registered and transport started."
   (declare (indent 0))

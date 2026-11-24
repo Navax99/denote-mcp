@@ -160,7 +160,12 @@ separator is also protected.  Customized headers that cannot be delimited
 safely are refused.
 
 Changes use the Emacs buffer and retain undo history and file coding.  Save
-hooks are not run for these targeted edits.  Local variables/eval and mode
+hooks and implicit final-newline insertion are not run for these targeted
+edits.  The saved contents are checked before reporting success.  If writing
+succeeds but post-save cleanup fails, an exactly verified commit is reported
+as successful and the buffer stays synchronized with disk.  Other failures
+roll back the buffer; it is marked modified if disk contents have diverged.
+Local variables/eval and mode
 hooks are disabled when the editor must open a note buffer.  Normal Emacs
 file locking applies; freshness checks detect external modifications before
 saving, but do not provide a filesystem transaction against noncooperating

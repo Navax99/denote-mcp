@@ -480,9 +480,13 @@ Require EXPECTED-VERSION from get-note.  DRY-RUN returns a diff without edits."
             (denote-mcp-tools--error 'denote-mcp-error "Note is read-only"))
           (unless (equal bytes (denote-mcp-tools--file-bytes file))
             (denote-mcp-tools--error 'denote-mcp-conflict "File changed before applying edit"))
-          (let ((old-undo buffer-undo-list)
+          ;; Emacs still runs this obsolete hook in basic-save-buffer.
+          (with-suppressed-warnings ((obsolete local-write-file-hooks))
+           (let ((old-undo buffer-undo-list)
+                (require-final-newline nil)
                 (before-save-hook nil)
                 (after-save-hook nil)
+                (local-write-file-hooks nil)
                 (write-file-functions nil)
                 (write-contents-functions nil))
             (condition-case err
@@ -496,12 +500,36 @@ Require EXPECTED-VERSION from get-note.  DRY-RUN returns a diff without edits."
                       (insert new-text)
                       (unless (equal bytes (denote-mcp-tools--file-bytes file))
                         (denote-mcp-tools--error 'denote-mcp-conflict "File changed before saving"))
-                      (save-buffer))
+                      (let (save-error)
+                        (condition-case err
+                            (save-buffer)
+                          (error (setq save-error err)))
+                        ;; A save can throw *after* committing (for example,
+                        ;; VC cleanup).  Only preserve that commit if both
+                        ;; disk and buffer are exactly the proposed content.
+                        (unless (and (equal after (buffer-substring-no-properties
+                                                  (point-min) (point-max)))
+                                     (equal after
+                                            (with-temp-buffer
+                                              (insert-file-contents file)
+                                              (buffer-string))))
+                          (if save-error
+                              (signal (car save-error) (cdr save-error))
+                            (denote-mcp-tools--error 'denote-mcp-error
+                                                     "Save did not persist the exact edit")))
+                        (set-visited-file-modtime)
+                        (set-buffer-modified-p nil)
+                        (when save-error
+                          (message "denote-mcp: edit saved; cleanup failed: %s"
+                                   (error-message-string save-error)))))
                     (undo-boundary)))
               (error
                (setq buffer-undo-list old-undo)
-               (set-buffer-modified-p nil)
-               (signal (car err) (cdr err)))))))
+               ;; Never mark a rolled-back buffer clean against divergent
+               ;; disk contents (including a concurrent external writer).
+               (set-buffer-modified-p
+                (not (equal bytes (ignore-errors (denote-mcp-tools--file-bytes file)))))
+               (signal (car err) (cdr err))))))))
       `((id . ,id)
         (version . ,(if apply-edit (secure-hash 'sha256 after) version))
         (diff . ,diff)

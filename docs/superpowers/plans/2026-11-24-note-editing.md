@@ -37,21 +37,21 @@ mcp-server-lib 0.4.0, system diff.
 Add `denote-mcp-tools-edit-note(&key id old-text new-text expected-version dry-run)`
 returning an alist with `id`, `version`, `diff`, and `applied`.
 
-- [ ] Write ERT tests for all four formats: replace and delete body text, preserve
+- [x] Write ERT tests for all four formats: replace and delete body text, preserve
   exact front matter, return fresh hash, and leave other text unchanged.
-- [ ] Add rejection cases: empty old text, missing new text, unknown id,
+- [x] Add rejection cases: empty old text, missing new text, unknown id,
   stale hash, zero/multiple matches, malformed front matter, disabled writes,
   and unsaved visiting buffers. Assert disk and buffer remain unchanged.
-- [ ] Run tests and confirm failures name missing version/edit functionality.
-- [ ] Implement version derivation from the same complete content returned by
+- [x] Run tests and confirm failures name missing version/edit functionality.
+- [x] Implement version derivation from the same complete content returned by
   the read. Keep existing `body` semantics. Determine protected prefix using
   Denote's supported format definitions; reject unsafe boundaries.
-- [ ] Implement preview diff and validated buffer edit, with final disk/buffer
+- [x] Implement preview diff and validated buffer edit, with final disk/buffer
   freshness checks and rollback on save failure. Do not load or execute note
   blocks. Reject unavailable diff before any mutation.
-- [ ] Test preview and no-op invariance, real buffer undo, Unicode, CRLF,
+- [x] Test preview and no-op invariance, real buffer undo, Unicode, CRLF,
   literal backslashes, stale external modifications and injected save failure.
-- [ ] Run all ERT tests against the pinned dependencies and commit Task 1.
+- [x] Run all ERT tests against the pinned dependencies and commit Task 1.
 
 ### Task 2: Expose editing over MCP and document it
 
@@ -63,15 +63,34 @@ returning an alist with `id`, `version`, `diff`, and `applied`.
 register `edit-note`/`denote-edit-note` as a write tool, enabled by default.
 Declare dry-run schema to accept boolean or string so JSON booleans validate.
 
-- [ ] Write JSON-RPC tests: discovery, required arguments, reading a version,
+- [x] Write JSON-RPC tests: discovery, required arguments, reading a version,
   preview with native true/false, actual replace, and stale retry error.
-- [ ] Run and confirm failures from missing tool/wrapper.
-- [ ] Add wrapper, registry entry, parameter descriptions, and type schema;
+- [x] Run and confirm failures from missing tool/wrapper.
+- [x] Add wrapper, registry entry, parameter descriptions, and type schema;
   update get-note response description for `version`.
-- [ ] Document read/preview/apply workflow, system diff requirement, conflict
+- [x] Document read/preview/apply workflow, system diff requirement, conflict
   errors, supported formats and body-only restriction in README.
-- [ ] Ensure the existing CI command loads all edit tests, then run complete
+- [x] Ensure the existing CI command loads all edit tests, then run complete
   ERT suite, byte compilation and `git diff --check`.
-- [ ] Request read-only code review, resolve findings and repeat verification.
-- [ ] Commit and report results. Do not merge into main; confirm publication
+- [x] Request read-only code review, resolve findings and repeat verification.
+- [x] Commit and report results. Do not merge into main; confirm publication
   scope before pushing this new feature if not explicitly authorized.
+
+## Execution notes
+
+- Stable mcp-server-lib 0.4.0 does not support `:param-schemas`; `dry_run`
+  therefore uses its supported string schema, accepting booleans at runtime.
+- 48 ERT tests pass, including the three final-review regression cases.
+- Save cleanup errors occurring after an exact, verified disk commit are
+  treated as successful edits, keeping buffer and disk synchronized. Failures
+  before persistence roll back the buffer; divergent disk content is never
+  silently marked as clean.
+- No structural editing or unrelated tool changes were added. Work remains
+  on the existing non-main branch without a worktree, as requested.
+- Final verification: 48/48 tests pass against source and explicitly loaded
+  byte-compiled files. A real isolated daemon/stdio check verifies versioned
+  reads, nonmutating preview, exact persisted edits and returned version.
+- Emacs 29, remote file handlers and unusual encodings were not independently
+  tested. No filesystem transaction guarantee is made against writers that
+  ignore Emacs locks. Pre-existing optional denote-journal compile warnings
+  remain outside this feature.
